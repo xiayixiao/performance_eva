@@ -74,7 +74,7 @@ def configure(cfg, env):
         # DP rank is deliberately absent: compatible DP replicas share keys.
         identity = dict(model=cfg['model_path'], tp=server['tp'], pp=1,
                         dtype='bfloat16', kv_dtype='auto', block_size=cfg['kv_block_size'],
-                        layout=env['KV_CACHE_LAYOUT'], attention_backend=env.get('ATTENTION_BACKEND', ''),
+                        layout=cfg['kv_cache_layout'], attention_backend=env.get('ATTENTION_BACKEND', ''),
                         speculative_config=cfg['speculative_config'])
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
         server['mooncake_store_connector'] = dict(

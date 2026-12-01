@@ -35,20 +35,24 @@ def server_command(cfg, server):
            '--data-parallel-rpc-port', str(server['dp_rpc_port']),
            '--master-port', str(server['master_port']),
            '--trust-remote-code', '--dtype', 'bfloat16', '--kv-cache-dtype', 'auto',
-           '--block-size', e.get('KV_BLOCK_SIZE', '16'),
            '--gpu-memory-utilization', e['GPU_MEMORY_UTILIZATION'],
            '--max-model-len', e['MAX_MODEL_LEN'], '--max-num-seqs', e['MAX_NUM_SEQS'],
            '--max-num-batched-tokens', e['MAX_NUM_BATCHED_TOKENS'],
            '--enable-chunked-prefill', '--no-enable-prefix-caching', '--generation-config', 'vllm']
+    if cfg['kv_block_size'] is not None:
+        cmd += ['--block-size', str(cfg['kv_block_size'])]
     if cfg['ep']:
-        cmd += ['--enable-expert-parallel', '--all2all-backend', e['ALL2ALL_BACKEND'],
-                '--expert-placement-strategy', e['EXPERT_PLACEMENT_STRATEGY']]
+        cmd += ['--enable-expert-parallel', '--all2all-backend', e['ALL2ALL_BACKEND']]
+        if e.get('EXPERT_PLACEMENT_STRATEGY'):
+            cmd += ['--expert-placement-strategy', e['EXPERT_PLACEMENT_STRATEGY']]
     for name in ('MOE_BACKEND', 'ATTENTION_BACKEND'):
         if e.get(name):
             cmd.extend(['--' + name.lower().replace('_', '-'), e[name]])
     if cfg['eplb']:
         cmd += ['--enable-eplb', '--eplb-config', json.dumps(cfg['eplb_config'])]
     local_env = dict(CUDA_VISIBLE_DEVICES=','.join(map(str, server['gpus'])))
+    if cfg['kv_cache_layout']:
+        local_env['VLLM_KV_CACHE_LAYOUT'] = cfg['kv_cache_layout']
     if cfg['mode'] == 'pd':
         kv = dict(kv_connector='NixlConnector', kv_role='kv_both',
                   kv_load_failure_policy='fail', kv_connector_extra_config=cfg['kv_extra_config'])

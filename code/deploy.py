@@ -27,10 +27,10 @@ from speculative_config import resolve as resolve_speculative
 
 
 def prepare_environment(cfg):
-    """Configure runtime caches without injecting source or dependency trees."""
+    """Use the same vLLM checkout for preflight and worker processes."""
     e = os.environ
-    for key in ('VLLM_SOURCE', 'DEPS_DIR', 'PYTHONPATH', 'PYTHONHOME'):
-        e.pop(key, None)
+    # The isolated deployment controller ignores PYTHONPATH at startup.
+    sys.path.insert(0, e['PYTHONPATH'])
     e['VLLM_SERVER_DEV_MODE'] = '1' if cfg['reset_prefix_cache_enabled'] else '0'
     for key, value in dict(PYTHONUNBUFFERED='1', VLLM_USE_RUST_FRONTEND='0',
                            VLLM_USE_RUST_BENCH='0', HF_HUB_OFFLINE='1',
@@ -50,14 +50,14 @@ def prepare_environment(cfg):
     # vLLM uses Unix sockets: keep the path short enough for sockaddr_un.
     e['TMPDIR'] = str(Path(e['OUTPUT_ROOT']).resolve() / '.tmp' / str(os.getpid()))
     Path(e['TMPDIR']).mkdir(parents=True, exist_ok=True)
-    e['VLLM_KV_CACHE_LAYOUT'] = e.get('KV_CACHE_LAYOUT', 'LBHNC')
 
 
 def server_command(cfg, server):
     # Reuse model/runtime flags without injecting the reference NIXL transport.
     cmd = base_server_command(dict(cfg, mode='aggre'), server)
     cmd[cmd.index('-m') + 1] = 'vllm.entrypoints.cli.main'
-    cmd.insert(cmd.index('-m'), '-I')
+    cmd.insert(1, f"PYTHONPATH={os.environ['PYTHONPATH']}")
+    cmd.insert(cmd.index('-m'), '-P')
     kv = None
     if cfg['mode'] == 'pd':
         connector = cfg['kv_connector']
@@ -127,6 +127,8 @@ def transport_preflight(cfg):
 
 def configuration():
     e = os.environ
+    if not (Path(e['PYTHONPATH']) / 'vllm/__init__.py').is_file():
+        raise ValueError(f"Missing vLLM checkout at {e['PYTHONPATH']}")
     mode = e['DEPLOY_MODE']
     if mode not in ('aggre', 'pd', 'pd_6p2d'):
         raise ValueError('Invalid DEPLOY_MODE')
@@ -144,8 +146,10 @@ def configuration():
         cfg['kv_connector'] = e.get('KV_CONNECTOR', 'NixlConnector')
         if cfg['kv_connector'] not in ('NixlConnector', 'MooncakeConnector'):
             raise ValueError('KV_CONNECTOR must be NixlConnector or MooncakeConnector')
-    for key in ('MAX_MODEL_LEN', 'MAX_NUM_BATCHED_TOKENS', 'MAX_NUM_SEQS', 'KV_BLOCK_SIZE', 'REQUEST_TIMEOUT'):
+    for key in ('MAX_MODEL_LEN', 'MAX_NUM_BATCHED_TOKENS', 'MAX_NUM_SEQS', 'REQUEST_TIMEOUT'):
         cfg[key.lower()] = integer(key)
+    cfg['kv_block_size'] = integer('KV_BLOCK_SIZE') if e.get('KV_BLOCK_SIZE') else None
+    cfg['kv_cache_layout'] = e.get('KV_CACHE_LAYOUT') or e.get('VLLM_KV_CACHE_LAYOUT') or None
     if cfg['max_num_batched_tokens'] < cfg['max_num_seqs']:
         raise ValueError('MAX_NUM_BATCHED_TOKENS must be >= MAX_NUM_SEQS')
     memory = float(e['GPU_MEMORY_UTILIZATION'])
@@ -197,8 +201,6 @@ def configuration():
             cfg['mooncake_bootstrap_port'] = integer('P_MOONCAKE_BOOTSTRAP_PORT')
             cfg['mooncake_bootstrap_url'] = f"http://127.0.0.1:{cfg['mooncake_bootstrap_port']}"
             ports.append(cfg['mooncake_bootstrap_port'])
-        if e['KV_CACHE_LAYOUT'] != 'LBHNC':
-            raise ValueError('Heterogeneous TP requires KV_CACHE_LAYOUT=LBHNC')
     cfg.update(ports=ports, port=port, host=e['HOST'], url=f'http://127.0.0.1:{port}',
                model=e['SERVED_MODEL_NAME'], model_path=e['MODEL_PATH'])
     cfg['environment'] = {key: value for key, value in e.items() if

@@ -8,8 +8,8 @@ import sys
 
 def resolve():
     defaults = {
-        "window_size": "8",
-        "step_interval": "16",
+        "window_size": "1000",
+        "step_interval": "3000",
         "num_redundant_experts": "0",
         "use_async": "true",
         "communicator": "",

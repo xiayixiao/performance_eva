@@ -35,7 +35,7 @@ export KV_CONNECTOR="${KV_CONNECTOR:-MooncakeConnector}"
 export P_MOONCAKE_BOOTSTRAP_PORT="${P_MOONCAKE_BOOTSTRAP_PORT:-6500}"
 export P_NIXL_PORT="${P_NIXL_PORT:-6100}" D_NIXL_PORT="${D_NIXL_PORT:-6200}"
 # D 的 side-channel 占用 D_NIXL_PORT + dp_rank；P/D 使用同一 KV layout / dtype。
-export KV_CACHE_LAYOUT="${KV_CACHE_LAYOUT:-LBHNC}" KV_BLOCK_SIZE="${KV_BLOCK_SIZE:-16}"
+# KV_CACHE_LAYOUT、KV_BLOCK_SIZE 默认由 vLLM 决定，可通过环境变量覆盖。
 export KV_EXTRA_CONFIG="${KV_EXTRA_CONFIG:-}" # NIXL: {"backends":["UCX"]}；Mooncake: {"mooncake_protocol":"rdma"}
 export UCX_TLS="${UCX_TLS:-all}" UCX_NET_DEVICES="${UCX_NET_DEVICES:-all}"
 
@@ -44,7 +44,7 @@ export ENABLE_PREFIX_CACHING="${ENABLE_PREFIX_CACHING:-1}" # PD 模式同时作�
 export ENABLE_RESET_PREFIX_CACHE="${ENABLE_RESET_PREFIX_CACHE:-1}" # 开启 P/D 的缓存重置接口
 
 # ==================== Mooncake Store（仅 P 端接入，保留原 P/D 传输） ====================
-export ENABLE_MOONCAKE_STORE="${ENABLE_MOONCAKE_STORE:-1}"
+export ENABLE_MOONCAKE_STORE="${ENABLE_MOONCAKE_STORE:-0}"
 export MOONCAKE_STORE_MASTER_PORT="${MOONCAKE_STORE_MASTER_PORT:-50052}"
 # embedded 模式：以下容量按每个 P worker 计算，D 不贡献 Store 内存。
 export MOONCAKE_STORE_SEGMENT_SIZE="${MOONCAKE_STORE_SEGMENT_SIZE:-4GB}"
@@ -58,7 +58,7 @@ export MOONCAKE_STORE_STARTUP_TIMEOUT="${MOONCAKE_STORE_STARTUP_TIMEOUT:-60}"
 # ==================== EP / Attention 后端 ====================
 export MOE_BACKEND="${MOE_BACKEND:-}" ATTENTION_BACKEND="${ATTENTION_BACKEND:-}"
 export ALL2ALL_BACKEND="${ALL2ALL_BACKEND:-allgather_reducescatter}"
-export EXPERT_PLACEMENT_STRATEGY="${EXPERT_PLACEMENT_STRATEGY:-linear}"
+# EXPERT_PLACEMENT_STRATEGY 默认由 vLLM 决定，可通过环境变量覆盖。
 # ==================== EPLB（专家负载均衡，要求对应端 EP=1） ====================
 export ENABLE_EPLB="${ENABLE_EPLB:-1}" # 兼容旧的统一开关；下面的端侧值优先
 export P_ENABLE_EPLB="${P_ENABLE_EPLB:-$ENABLE_EPLB}"
@@ -72,7 +72,7 @@ export EPLB_USE_ASYNC="${EPLB_USE_ASYNC:-true}" EPLB_CONFIG="${EPLB_CONFIG:-}"
 # 由本目录 code/speculative_config.py 解析；默认关闭投机，可显式选择 mtp / dflash。
 export SPECULATIVE_METHOD="${SPECULATIVE_METHOD:-dflash}"
 export NUM_SPECULATIVE_TOKENS="${NUM_SPECULATIVE_TOKENS:-7}"
-export DRAFT_MODEL_PATH="${DRAFT_MODEL_PATH-/mnt/pfs/models/MiMo-V2.6-Flash-MOPD/dflash}" # 显式空值用于 MTP；DFlash 必须提供模型
+export DRAFT_MODEL_PATH="${DRAFT_MODEL_PATH-/host/models/MiMo-V2.6-Flash-MOPD/dflash}" # 显式空值用于 MTP；DFlash 必须提供模型
 if [[ "${SPECULATIVE_CONFIG+x}" != x ]]; then
   SPECULATIVE_CONFIG='{
   "rejection_sample_method": "synthetic",
@@ -94,11 +94,12 @@ export METRICS_TIMEOUT="${METRICS_TIMEOUT:-3}" # 单次 HTTP 超时秒数
 export METRICS_GPU="${METRICS_GPU:-1}" # 同时采集本次部署 GPU 的利用率/显存
 
 # ==================== 模型 / Python / 超时 ====================
-export MODEL_PATH="${MODEL_PATH:-/mnt/pfs/models/MiMo-V2.6-Flash-MOPD}"
+export MODEL_PATH="${MODEL_PATH:-/host/models/MiMo-V2.6-Flash-MOPD}"
 export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-MiMo-V2.6-Flash-MOPD}"
 export PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
-# 只使用镜像安装的包；忽略外部源码和额外 Python 依赖目录。
-unset VLLM_SOURCE DEPS_DIR PYTHONPATH PYTHONHOME
+# 部署预检和 vLLM worker 共用本地源码。
+unset VLLM_SOURCE DEPS_DIR PYTHONHOME
+export PYTHONPATH=/host/vllm
 export STARTUP_TIMEOUT="${STARTUP_TIMEOUT:-3600}" REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-7200}"
 export DRY_RUN="${DRY_RUN:-0}" PREFLIGHT_ONLY="${PREFLIGHT_ONLY:-0}"
 

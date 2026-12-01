@@ -4,10 +4,8 @@
 
 ## Mooncake Store 共享前缀缓存
 
-`deploy_aggre.sh` 和 `deploy_pd.sh` 默认 `ENABLE_MOONCAKE_STORE=1`，使用镜像内的
-vLLM、Mooncake 和 `mooncake_master`，不会安装包或注入外部源码。
-本次接入保留脚本已有的模型/草稿模型路径、TP/DP、EP/EPLB、DFlash、调度预算、显存比例和 prefix caching 设置。
-`deploy_pd_6p2d.sh` 未增加 Store 默认开关，保持原行为。
+三个部署入口默认关闭 Mooncake Store。PD 的 P/D KV 传输默认使用 `MooncakeConnector`。
+显式设置 `ENABLE_MOONCAKE_STORE=1` 时，Store 的接入方式如下。
 
 | 入口 | Store 接入方式 | master RPC 默认端口 |
 |---|---|---|
@@ -27,7 +25,7 @@ P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`sav
 
 | 参数 | 默认值 | 含义 |
 |---|---|---|
-| `ENABLE_MOONCAKE_STORE` | `1` | `0` 恢复原 connector 组合，且不启动 master |
+| `ENABLE_MOONCAKE_STORE` | `0` | `0` 恢复原 connector 组合，且不启动 master |
 | `MOONCAKE_STORE_MASTER_PORT` | aggre `50051`；pd `50052` | 仅监听本机回环地址；加入部署端口冲突检查 |
 | `MOONCAKE_STORE_SEGMENT_SIZE` | `4GB` | 每个接入 worker 的共享 CPU 缓存容量 |
 | `MOONCAKE_STORE_LOCAL_BUFFER_SIZE` | `1GB` | 每个接入 worker 的额外操作缓冲区 |
@@ -43,7 +41,7 @@ P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`sav
 实际内存还包括元数据和进程开销；缓存池配置容量不等于可容纳的有效 KV 字节数。
 这些 CPU 容量独立于现有 `GPU_MEMORY_UTILIZATION`。
 
-每次正常部署先做镜像依赖和端口预检，生成本次 Store 配置，启动并等待 master RPC 监听，
+开启 Store 时，部署先做镜像依赖和端口预检，生成本次 Store 配置，启动并等待 master RPC 监听，
 再启动 vLLM；vLLM 初始化 worker 缓存池并就绪后，P/D 才启动代理。
 脚本持续监视 master，master 异常退出会使本次部署失败并清理自己启动的服务。
 退出时先停止模型/代理，再停止自己启动的 master；不会连接复用或终止已有 master，端口占用时直接报错。
@@ -89,10 +87,9 @@ RDMA 注册、MiMo 混合注意力与 DFlash 组合的正确性和性能需要�
 
 ## 本容器快速开始
 
-部署使用 `/usr/bin/python3 -I` 和镜像已安装的 vLLM / Mooncake，负载使用独立 `.venv`。
-部署入口会清除 `VLLM_SOURCE`、`DEPS_DIR`、`PYTHONPATH`、`PYTHONHOME`；不加载工作区 vLLM 源码或额外 `.deps`。
+部署预检和 vLLM 服务使用 `/host/vllm` 源码，服务命令通过 `PYTHONPATH=/host/vllm` 加载该目录。负载使用独立 `.venv`。
 原验证镜像版本为 vLLM 0.31.0、mooncake-transfer-engine-cuda13 0.3.13.post1；目标机器以 `deployment.json` 的 `preflight` 记录为准。
-`MOE_BACKEND` 默认留空，由镜像 vLLM 自动选择；可通过环境变量显式指定后端。
+`MOE_BACKEND` 默认留空，由 vLLM 自动选择；可通过环境变量显式指定后端。
 PD 入口当前默认使用 Mooncake P2P；其协议默认 `rdma`，显式 `KV_EXTRA_CONFIG` 可覆盖协议。
 新增 Store 的协议由独立的 `MOONCAKE_STORE_PROTOCOL` 控制，两者均不自动回退。
 首次运行先安装负载依赖（不会改动部署环境）：
@@ -199,7 +196,7 @@ bash deploy_pd_6p2d.sh
 NIXL 每端占用 `[起点, 起点 + DP - 1]`。对外监听 `0.0.0.0`，P/D 后端仅监听 `127.0.0.1`。负载客户端使用系统临时源端口，无需启动监听服务。跨机使用服务器实际 IP，不能使用 `0.0.0.0` 作为目标地址。
 
 三个部署脚本均完整、独立列出 GPU、TP、DP、EP、EPLB、投机等参数，支持环境变量覆盖。6P2D 不调用 `deploy_pd.sh`。
-当前模型路径以脚本中保留的 `/mnt/pfs/models/MiMo-V2.6-Flash-MOPD` 为准。
+当前模型路径以脚本中保留的 `/host/models/MiMo-V2.6-Flash-MOPD` 为准。
 当前 `MAX_NUM_BATCHED_TOKENS / MAX_NUM_SEQS` 分别为 aggre `8192 / 128`、pd `65536 / 512`、pd_6p2d `16384 / 256`。
 这些值未因 Store 接入而修改；EP/EPLB 和 prefix caching 均保持默认开启，Nsight 关闭。
 这里 batch 表示每个引擎调度步的 token 预算，max_num_seqs 表示引擎允许的最大序列数，并非发射器的请求数或并发参数。
@@ -216,7 +213,7 @@ MODEL_PATH=/models/example SERVED_MODEL_NAME=example \
   PROXY_PORT=19300 ENABLE_EP=1 bash deploy_pd.sh
 ```
 
-`PYTHON_BIN` 默认 `/usr/bin/python3`。部署的命令构造、GPU/端口预检和进程管理使用本目录 `code/` 内的模块；环境初始化由本目录独立实现，不注入目录外的源码或依赖路径。服务、代理和部署控制进程均使用 `-I` 隔离模式。镜像缺少依赖时直接报错，不回退到工作区依赖，也不修改镜像中的包。
+`PYTHON_BIN` 默认 `/usr/bin/python3`。部署的命令构造、GPU/端口预检和进程管理使用本目录 `code/` 内的模块。服务进程使用 `-P`，代理和部署控制进程使用 `-I`。镜像缺少依赖时直接报错，不回退到工作区依赖，也不修改镜像中的包。
 
 接口提供 `/health`、`/v1/models`、`/v1/completions`、`/v1/chat/completions`。PD 请求先 prefill 再 decode，缺失 KV 传输元数据返回错误；支持流式输出并转发会话和请求标识。
 

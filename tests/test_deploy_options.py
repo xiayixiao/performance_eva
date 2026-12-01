@@ -222,8 +222,8 @@ def test_container_transport_and_backend_defaults():
 
 
 @pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
-def test_image_runtime_ignores_source_and_dependency_overrides(mode, tmp_path):
-    # A caller's Python search path must not replace image packages or stdlib.
+def test_local_checkout_ignores_external_python_paths(mode, tmp_path):
+    # A caller's Python search path must not replace the local checkout or stdlib.
     (tmp_path / 'json.py').write_text("raise RuntimeError('external module loaded')")
     result, cfg = preview(mode, VLLM_SOURCE=str(tmp_path), DEPS_DIR=str(tmp_path),
                           PYTHONPATH=str(tmp_path), PYTHONHOME=str(tmp_path))
@@ -232,7 +232,8 @@ def test_image_runtime_ignores_source_and_dependency_overrides(mode, tmp_path):
     assert 'DEPS_DIR' not in cfg['environment']
     for server in cfg['servers']:
         cmd = server['command']
-        assert cmd[cmd.index('-m') - 1] == '-I'
+        assert 'PYTHONPATH=/host/vllm' in cmd
+        assert cmd[cmd.index('-m') - 1] == '-P'
         assert cmd[cmd.index('-m') + 1] == 'vllm.entrypoints.cli.main'
     if mode != 'aggre':
         assert cfg['proxy_command'][1] == '-I'
@@ -247,7 +248,7 @@ def test_disable_reset_prefix_cache(mode):
 
 @pytest.mark.parametrize('mode,workers,port', [('aggre', 8, 50051), ('pd', 4, 50052)])
 def test_store_defaults_are_embedded_and_scoped_to_prefill(mode, workers, port, tmp_path):
-    result, cfg = preview(mode, OUTPUT_ROOT=str(tmp_path))
+    result, cfg = preview(mode, ENABLE_MOONCAKE_STORE='1', OUTPUT_ROOT=str(tmp_path))
     assert result.returncode == 0, result.stderr
     store = cfg['mooncake_store']
     assert store['enabled'] and store['worker_count'] == workers
@@ -303,8 +304,8 @@ def test_store_preserves_model_arguments_decode_and_proxy(mode, connector):
             assert children[0] == before['kv_transfer_config']
             assert children[1] == after['mooncake_store_connector']
             # Preserve transport environment settings, including bootstrap/side channel.
-            old_env = before['command'][1:before['command'].index('-I') - 1]
-            new_env = after['command'][1:after['command'].index('-I') - 1]
+            old_env = before['command'][1:before['command'].index('-P') - 1]
+            new_env = after['command'][1:after['command'].index('-P') - 1]
             assert [arg for arg in new_env if not arg.startswith('MOONCAKE_CONFIG_PATH=')] == old_env
         else:
             assert after['kv_transfer_config']['kv_connector'] == 'MooncakeStoreConnector'
@@ -320,7 +321,7 @@ def test_store_preserves_model_arguments_decode_and_proxy(mode, connector):
 
 
 def test_store_capacity_overrides_and_dp_namespace(tmp_path):
-    options = dict(MOONCAKE_STORE_SEGMENT_SIZE='2GiB', MOONCAKE_STORE_LOCAL_BUFFER_SIZE='512MB',
+    options = dict(ENABLE_MOONCAKE_STORE='1', MOONCAKE_STORE_SEGMENT_SIZE='2GiB', MOONCAKE_STORE_LOCAL_BUFFER_SIZE='512MB',
                    MOONCAKE_STORE_PROTOCOL='tcp', MOONCAKE_STORE_DEVICE_NAME='mlx5_2',
                    MOONCAKE_STORE_LOOKUP_ASYNC='1', MOONCAKE_STORE_CACHE_PREFIX='test-cache',
                    MOONCAKE_STORE_MASTER_PORT='50123', OUTPUT_ROOT=str(tmp_path / 'with spaces'))
@@ -351,13 +352,15 @@ def test_store_capacity_overrides_and_dp_namespace(tmp_path):
     ({'MOONCAKE_STORE_STARTUP_TIMEOUT': '0'}, 'MOONCAKE_STORE_STARTUP_TIMEOUT'),
 ])
 def test_invalid_store_options_fail_before_launch(options, error):
+    options.setdefault('ENABLE_MOONCAKE_STORE', '1')
     result, cfg = preview('aggre', **options)
     assert result.returncode != 0 and cfg is None
     assert error in result.stderr
 
 
-def test_unmodified_6p2d_entry_does_not_enable_store():
-    result, cfg = preview('pd_6p2d')
+@pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
+def test_store_disabled_by_default(mode):
+    result, cfg = preview(mode)
     assert result.returncode == 0, result.stderr
     assert cfg['mooncake_store'] == {'enabled': False}
     assert all('mooncake_store_connector' not in server for server in cfg['servers'])
@@ -370,7 +373,7 @@ def test_owned_master_lifecycle_without_starting_processes(monkeypatch, tmp_path
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    result, cfg = preview('aggre', OUTPUT_ROOT=str(tmp_path), ENABLE_METRICS='0')
+    result, cfg = preview('aggre', ENABLE_MOONCAKE_STORE='1', OUTPUT_ROOT=str(tmp_path), ENABLE_METRICS='0')
     assert result.returncode == 0, result.stderr
     monkeypatch.syspath_prepend(str(BASE / 'code'))
     spec = importlib.util.spec_from_file_location('store_deployment_lifecycle', BASE / 'code/deploy.py')
