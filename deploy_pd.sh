@@ -36,7 +36,13 @@ export P_MOONCAKE_BOOTSTRAP_PORT="${P_MOONCAKE_BOOTSTRAP_PORT:-6500}"
 export P_NIXL_PORT="${P_NIXL_PORT:-6100}" D_NIXL_PORT="${D_NIXL_PORT:-6200}"
 # D 的 side-channel 占用 D_NIXL_PORT + dp_rank；P/D 使用同一 KV layout / dtype。
 # KV_CACHE_LAYOUT、KV_BLOCK_SIZE 默认由 vLLM 决定，可通过环境变量覆盖。
-export KV_EXTRA_CONFIG="${KV_EXTRA_CONFIG:-}" # NIXL: {"backends":["UCX"]}；Mooncake: {"mooncake_protocol":"rdma"}
+if [[ "$KV_CONNECTOR" == MooncakeConnector && ! -v KV_EXTRA_CONFIG ]]; then
+  KV_EXTRA_CONFIG='{"mooncake_protocol":"rdma","device_name":"mlx5_1"}'
+fi
+export KV_EXTRA_CONFIG="${KV_EXTRA_CONFIG-}"
+# 本机 mlx5_1 的 RoCE v2 使用 GID 3，GPU 内存注册使用严格 PCIe 顺序。
+export MC_GID_INDEX="${MC_GID_INDEX:-3}"
+export MC_IB_PCI_RELAXED_ORDERING="${MC_IB_PCI_RELAXED_ORDERING:-0}"
 export UCX_TLS="${UCX_TLS:-all}" UCX_NET_DEVICES="${UCX_NET_DEVICES:-all}"
 
 # ==================== Prefix caching（1 开启 / 0 关闭） ====================
@@ -44,13 +50,13 @@ export ENABLE_PREFIX_CACHING="${ENABLE_PREFIX_CACHING:-1}" # PD 模式同时作�
 export ENABLE_RESET_PREFIX_CACHE="${ENABLE_RESET_PREFIX_CACHE:-1}" # 开启 P/D 的缓存重置接口
 
 # ==================== Mooncake Store（仅 P 端接入，保留原 P/D 传输） ====================
-export ENABLE_MOONCAKE_STORE="${ENABLE_MOONCAKE_STORE:-0}"
+export ENABLE_MOONCAKE_STORE="${ENABLE_MOONCAKE_STORE:-1}"
 export MOONCAKE_STORE_MASTER_PORT="${MOONCAKE_STORE_MASTER_PORT:-50052}"
 # embedded 模式：以下容量按每个 P worker 计算，D 不贡献 Store 内存。
 export MOONCAKE_STORE_SEGMENT_SIZE="${MOONCAKE_STORE_SEGMENT_SIZE:-4GB}"
 export MOONCAKE_STORE_LOCAL_BUFFER_SIZE="${MOONCAKE_STORE_LOCAL_BUFFER_SIZE:-1GB}"
 export MOONCAKE_STORE_PROTOCOL="${MOONCAKE_STORE_PROTOCOL:-rdma}"
-export MOONCAKE_STORE_DEVICE_NAME="${MOONCAKE_STORE_DEVICE_NAME:-}"
+export MOONCAKE_STORE_DEVICE_NAME="${MOONCAKE_STORE_DEVICE_NAME-mlx5_1}"
 export MOONCAKE_STORE_CACHE_PREFIX="${MOONCAKE_STORE_CACHE_PREFIX:-performance-eva}"
 export MOONCAKE_STORE_LOOKUP_ASYNC="${MOONCAKE_STORE_LOOKUP_ASYNC:-0}"
 export MOONCAKE_STORE_STARTUP_TIMEOUT="${MOONCAKE_STORE_STARTUP_TIMEOUT:-60}"
