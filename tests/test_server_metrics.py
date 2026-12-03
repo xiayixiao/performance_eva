@@ -273,6 +273,7 @@ def test_deployment_collector_lifecycle(tmp_path, monkeypatch):
     events = []
     cfg = dict(root=str(tmp_path / 'deployment'), host='127.0.0.1', port=0, mode='pd',
                deployment_mode='pd', startup_timeout=1, proxy_command=['proxy'],
+               mooncake_store=dict(enabled=False),
                servers=[dict(role='prefill', url='http://p', command=['p'], gpus=[0]),
                         dict(role='decode', url='http://d', command=['d'], gpus=[1])],
                metrics=dict(enabled=True, directory=str(tmp_path / 'deployment/metrics'),

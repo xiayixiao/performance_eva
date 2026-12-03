@@ -359,8 +359,10 @@ def test_invalid_store_options_fail_before_launch(options, error):
 
 
 @pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
-def test_store_disabled_by_default(mode):
-    result, cfg = preview(mode)
+def test_store_disabled(mode):
+    # The aggregate entry enables the shared Store by default; PD opts in.
+    options = {'ENABLE_MOONCAKE_STORE': '0'} if mode == 'aggre' else {}
+    result, cfg = preview(mode, **options)
     assert result.returncode == 0, result.stderr
     assert cfg['mooncake_store'] == {'enabled': False}
     assert all('mooncake_store_connector' not in server for server in cfg['servers'])
@@ -426,3 +428,12 @@ def test_owned_master_lifecycle_without_starting_processes(monkeypatch, tmp_path
     saved = json.loads((Path(cfg['root']) / 'deployment.json').read_text())
     assert saved['status'] == ('failed' if failure else 'stopped')
     assert saved['mooncake_store']['master_pid'] == processes[0].pid
+
+
+def test_aggregate_defaults_to_existing_shared_store():
+    result, cfg = preview('aggre')
+    assert result.returncode == 0, result.stderr
+    store = cfg['mooncake_store']
+    assert store['enabled'] and store['config']['protocol'] == 'rdma'
+    assert store['config']['device_name'] == 'mlx5_1'
+    assert cfg['servers'][0]['kv_transfer_config']['kv_connector'] == 'MooncakeStoreConnector'

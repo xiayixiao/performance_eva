@@ -105,7 +105,7 @@ def check_master(cfg, root, timeout, report):
         return
     try:
         log = (root / 'mooncake/master.log').read_text(errors='replace')
-        matches = re.findall(r'HTTP metrics server started on port (\d+)', log)
+        matches = re.findall(r'(?:HTTP metrics server|Master admin server) started on port (\d+)', log)
         if not matches:
             report.say('WARN', 'master 日志未提供 HTTP 端口，无法核对已注册缓存池')
             return
@@ -113,8 +113,9 @@ def check_master(cfg, root, timeout, report):
         if not report.check(port in ports, f'HTTP 端口 {port} 属于本次 master'):
             return
         url = f'http://127.0.0.1:{port}'
-        if not report.check(http_get(url + '/health', timeout).strip() == 'OK',
-                            'master HTTP /health 返回 OK'):
+        health = http_get(url + '/health', timeout).strip()
+        healthy = health == 'OK' or (health.startswith('{') and json.loads(health).get('status') == 'ok')
+        if not report.check(healthy, 'master HTTP /health 正常'):
             return
         segments = set(http_get(url + '/get_all_segments', timeout).splitlines()) - {''}
         expected = int(store['worker_count'])
@@ -123,7 +124,7 @@ def check_master(cfg, root, timeout, report):
             report.say('WARN', f'配置有 {expected} 个接入 worker，segment 数量尚不足')
         used = capacity = 0
         for segment in sorted(segments):
-            query = urllib.parse.urlencode({'segment': segment})
+            query = urllib.parse.urlencode({'segment': segment}, safe=':')
             body = http_get(url + '/query_segment?' + query, timeout)
             sizes = re.search(r'Used\(bytes\):\s*(\d+)\s+Capacity\(bytes\)\s*:\s*(\d+)', body)
             if not sizes:

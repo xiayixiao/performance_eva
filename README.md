@@ -4,7 +4,7 @@
 
 ## Mooncake Store 共享前缀缓存
 
-三个部署入口默认关闭 Mooncake Store。PD 的 P/D KV 传输默认使用 `MooncakeConnector`。
+聚合入口默认开启共享 Mooncake Store，两个 PD 入口默认关闭。PD 的 P/D KV 传输默认使用 `MooncakeConnector`。
 显式设置 `ENABLE_MOONCAKE_STORE=1` 时，Store 的接入方式如下。
 
 | 入口 | Store 接入方式 | master RPC 默认端口 |
@@ -25,12 +25,12 @@ P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`sav
 
 | 参数 | 默认值 | 含义 |
 |---|---|---|
-| `ENABLE_MOONCAKE_STORE` | `0` | `0` 恢复原 connector 组合，且不启动 master |
+| `ENABLE_MOONCAKE_STORE` | aggre `1`，PD `0` | `0` 恢复原 connector 组合，且不启动 master |
 | `MOONCAKE_STORE_MASTER_PORT` | aggre `50051`；pd `50052` | 仅监听本机回环地址；加入部署端口冲突检查 |
 | `MOONCAKE_STORE_SEGMENT_SIZE` | `4GB` | 每个接入 worker 的共享 CPU 缓存容量 |
 | `MOONCAKE_STORE_LOCAL_BUFFER_SIZE` | `1GB` | 每个接入 worker 的额外操作缓冲区 |
 | `MOONCAKE_STORE_PROTOCOL` | `rdma` | 支持显式选择 `tcp`，不自动回退 |
-| `MOONCAKE_STORE_DEVICE_NAME` | 空 | Store 使用的 RDMA 网卡；空值交给 Mooncake 选择 |
+| `MOONCAKE_STORE_DEVICE_NAME` | aggre `mlx5_1`，PD 为空 | Store 使用的 RDMA 网卡，空值交给 Mooncake 选择 |
 | `MOONCAKE_STORE_CACHE_PREFIX` | `performance-eva` | 缓存命名空间前缀，编排层附加兼容性指纹 |
 | `MOONCAKE_STORE_LOOKUP_ASYNC` | `0` | 是否异步查询 Store；KV 加载固定使用 `load_async=true` |
 | `MOONCAKE_STORE_STARTUP_TIMEOUT` | `60` | 等待 master RPC 监听就绪的秒数 |
@@ -57,7 +57,6 @@ master 的额外 HTTP metadata/metrics 服务关闭，避免占用额外固定�
 `PREFLIGHT_ONLY=1` 仍包含原有 GPU/端口检查，并新增 Store 导入/API 检查，但不启动服务。
 镜像 API 缺失时直接报错，不修改模型配置规避兼容性问题。
 RDMA 注册、MiMo 混合注意力与 DFlash 组合的正确性和性能需要目标运行环境验证。
-本次改动按要求未执行脚本、测试、模型或任何 GPU 任务，不能视为运行验证通过。
 
 现有指标采集已接收 `vllm:mooncake_` 指标；判断 Store 生效应结合 Store PUT/GET 和外部命中指标，
 不能只看 GPU 本地命中率。现有负载重置使用 `reset_external=false`，只清理本地前缀缓存，
