@@ -15,6 +15,10 @@ import sys
 import urllib.parse
 import urllib.request
 
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE / 'code'))
+from deploy_common import output_roots
+
 
 STORE = 'MooncakeStoreConnector'
 PREFIX = 'vllm:mooncake_store_operation_'
@@ -197,8 +201,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deployment', type=Path, help='deployment.json 或其所在目录')
     parser.add_argument('--mode', choices=('aggre', 'pd'), help='自动选择该模式的最新部署')
-    parser.add_argument('--output-root', type=Path,
-                        default=Path(os.environ.get('OUTPUT_ROOT', Path(__file__).resolve().parent)))
+    parser.add_argument('--output-root', type=Path, help='指定部署记录的根目录')
     parser.add_argument('--timeout', type=float, default=3, help='单次 HTTP 超时秒数，默认 3')
     parser.add_argument('--require-reuse', action='store_true', help='同时要求已有成功 Store PUT/GET 指标')
     args = parser.parse_args()
@@ -208,11 +211,12 @@ def main():
     try:
         path = args.deployment
         if path is None:
-            candidates = list((args.output_root / 'deployments').glob(
-                f'{args.mode or "*"}/*/deployment.json'))
-            if not candidates:
+            roots = (args.output_root,) if args.output_root is not None else output_roots(BASE)
+            pattern = f'{args.mode or "*"}/*/deployment.json'
+            candidates = (path for root in roots for path in (root / 'deployments').glob(pattern))
+            path = max(candidates, key=lambda p: p.parent.name, default=None)
+            if path is None:
                 raise ValueError('未找到 deployment.json；请用 --deployment 指定本次部署目录')
-            path = max(candidates, key=lambda p: p.parent.name)
         if path.is_dir():
             path = path / 'deployment.json'
         path = path.resolve()

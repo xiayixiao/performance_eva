@@ -75,11 +75,13 @@ export EPLB_WINDOW_SIZE="${EPLB_WINDOW_SIZE:-1000}" EPLB_STEP_INTERVAL="${EPLB_S
 export EPLB_NUM_REDUNDANT_EXPERTS="${EPLB_NUM_REDUNDANT_EXPERTS:-2}"
 export EPLB_USE_ASYNC="${EPLB_USE_ASYNC:-true}" EPLB_CONFIG="${EPLB_CONFIG:-}"
 
+export MODEL_PATH="${MODEL_PATH:-/mnt/qjh000/models/MiMo-V2.6-Flash-MOPD}"
+
 # ==================== 投机解码：none / mtp / dflash ====================
 # 由本目录 code/speculative_config.py 解析；默认使用 dflash，可显式选择 none / mtp。
 export SPECULATIVE_METHOD="${SPECULATIVE_METHOD:-dflash}"
 export NUM_SPECULATIVE_TOKENS="${NUM_SPECULATIVE_TOKENS:-7}"
-export DRAFT_MODEL_PATH="${DRAFT_MODEL_PATH-/host/models/MiMo-V2.6-Flash-MOPD/dflash}" # 显式空值用于 MTP；DFlash 必须提供模型
+export DRAFT_MODEL_PATH="${DRAFT_MODEL_PATH-$MODEL_PATH/dflash}" # 显式空值用于 MTP；DFlash 必须提供模型
 if [[ "${SPECULATIVE_CONFIG+x}" != x ]]; then
   SPECULATIVE_CONFIG='{
   "rejection_sample_method": "synthetic",
@@ -100,18 +102,15 @@ export METRICS_INTERVAL="${METRICS_INTERVAL:-5}" # 周期秒数
 export METRICS_TIMEOUT="${METRICS_TIMEOUT:-3}" # 单次 HTTP 超时秒数
 export METRICS_GPU="${METRICS_GPU:-1}" # 同时采集本次部署 GPU 的利用率/显存
 
-# ==================== 模型 / Python / 超时 ====================
-export MODEL_PATH="${MODEL_PATH:-/host/models/MiMo-V2.6-Flash-MOPD}"
+# ==================== Python / 超时 ====================
 export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-MiMo-V2.6-Flash-MOPD}"
 export PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
-# 部署预检和 vLLM worker 共用本地源码。
-unset VLLM_SOURCE DEPS_DIR PYTHONHOME
-export PYTHONPATH=/host/vllm
+# 部署预检和 vLLM worker 使用 PYTHON_BIN 对应环境中的已安装包。
+unset PYTHONHOME PYTHONPATH
 export STARTUP_TIMEOUT="${STARTUP_TIMEOUT:-3600}" REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-7200}"
 export DRY_RUN="${DRY_RUN:-0}" PREFLIGHT_ONLY="${PREFLIGHT_ONLY:-0}"
 
 # ==================== 部署日志（实验结果由 run_load.sh 管理） ====================
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-export OUTPUT_ROOT="${OUTPUT_ROOT:-$script_dir}"
 export DEPLOY_MODE="${DEPLOY_MODE:-pd_6p2d}"
 exec "$PYTHON_BIN" -I "$script_dir/code/deploy.py"

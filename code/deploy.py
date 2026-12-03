@@ -16,7 +16,7 @@ from uuid import uuid4
 BASE = Path(__file__).resolve().parents[1]
 # -I excludes the script directory; add only our orchestration helpers.
 sys.path.insert(0, str(BASE / 'code'))
-from deploy_common import (enabled, integer, model_parallelism_check,
+from deploy_common import (enabled, integer, model_parallelism_check, output_roots,
                            preflight as base_preflight,
                            server_command as base_server_command)
 from eplb_config import resolve as resolve_eplb
@@ -27,10 +27,7 @@ from speculative_config import resolve as resolve_speculative
 
 
 def prepare_environment(cfg):
-    """Use the same vLLM checkout for preflight and worker processes."""
     e = os.environ
-    # The isolated deployment controller ignores PYTHONPATH at startup.
-    sys.path.insert(0, e['PYTHONPATH'])
     e['VLLM_SERVER_DEV_MODE'] = '1' if cfg['reset_prefix_cache_enabled'] else '0'
     for key, value in dict(PYTHONUNBUFFERED='1', VLLM_USE_RUST_FRONTEND='0',
                            VLLM_USE_RUST_BENCH='0', HF_HUB_OFFLINE='1',
@@ -55,9 +52,6 @@ def prepare_environment(cfg):
 def server_command(cfg, server):
     # Reuse model/runtime flags without injecting the reference NIXL transport.
     cmd = base_server_command(dict(cfg, mode='aggre'), server)
-    cmd[cmd.index('-m') + 1] = 'vllm.entrypoints.cli.main'
-    cmd.insert(1, f"PYTHONPATH={os.environ['PYTHONPATH']}")
-    cmd.insert(cmd.index('-m'), '-P')
     kv = None
     if cfg['mode'] == 'pd':
         connector = cfg['kv_connector']
@@ -127,8 +121,11 @@ def transport_preflight(cfg):
 
 def configuration():
     e = os.environ
-    if not (Path(e['PYTHONPATH']) / 'vllm/__init__.py').is_file():
-        raise ValueError(f"Missing vLLM checkout at {e['PYTHONPATH']}")
+    roots = output_roots(BASE)
+    output_root = next(roots)
+    if not os.access(output_root, os.W_OK | os.X_OK):
+        output_root = next(roots, output_root)
+    e['OUTPUT_ROOT'] = str(output_root)
     mode = e['DEPLOY_MODE']
     if mode not in ('aggre', 'pd', 'pd_6p2d'):
         raise ValueError('Invalid DEPLOY_MODE')
@@ -304,6 +301,8 @@ def main():
             return
         if cfg['mooncake_store']['enabled']:
             store = cfg['mooncake_store']
+            # The packaged CLI tries to chmod its installed binary on every launch.
+            store['master_command'][0] = cfg['preflight']['mooncake_store']['master_binary']
             mooncake_store.write_config(store)
             store_master = launch(store['master_command'], Path(store['directory']) / 'master.log')
             store['master_pid'] = store_master.pid

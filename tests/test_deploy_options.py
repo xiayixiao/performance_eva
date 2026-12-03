@@ -1,4 +1,5 @@
 """Deployment option contracts: no GPU or vLLM imports required."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,24 +23,27 @@ def preview(mode, entry=None, **options):
     return result, cfg
 
 
-@pytest.mark.parametrize('mode,ep,eplb', [('aggre', True, True), ('pd', True, True), ('pd_6p2d', True, True)])
-def test_default_switches(mode, ep, eplb):
+@pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
+def test_default_switches(mode):
     result, cfg = preview(mode)
     assert result.returncode == 0, result.stderr
-    budget, seqs = {'aggre': (8192, 128), 'pd': (65536, 512), 'pd_6p2d': (16384, 256)}[mode]
+    budget, seqs = {'aggre': (8192, 128), 'pd': (8192, 512), 'pd_6p2d': (1024, 32)}[mode]
     assert (cfg['max_num_batched_tokens'], cfg['max_num_seqs']) == (budget, seqs)
     assert cfg['prefix_caching'] is True
     assert cfg['reset_prefix_cache_enabled'] is True
+    model_path = '/mnt/qjh000/models/MiMo-V2.6-Flash-MOPD'
+    assert cfg['model_path'] == model_path
     for server in cfg['servers']:
         cmd = server['command']
         assert cmd[cmd.index('--max-num-batched-tokens') + 1] == str(budget)
         assert cmd[cmd.index('--max-num-seqs') + 1] == str(seqs)
         assert '--enable-prefix-caching' in cmd
         assert '--no-enable-prefix-caching' not in cmd
-        assert server['ep'] is ep and server['eplb'] is eplb
-        assert ('--enable-expert-parallel' in server['command']) is ep
-        assert ('--enable-eplb' in server['command']) is eplb
+        assert server['ep'] and server['eplb']
+        assert '--enable-expert-parallel' in cmd
+        assert '--enable-eplb' in cmd
         assert server['speculative_config']['method'] == 'dflash'
+        assert server['speculative_config']['model'] == f'{model_path}/dflash'
         assert server['speculative_config']['synthetic_acceptance_length'] == 4.2
 
 
@@ -211,7 +215,7 @@ def test_container_transport_and_backend_defaults():
     result, cfg = preview('pd')
     assert result.returncode == 0, result.stderr
     assert cfg['kv_connector'] == 'MooncakeConnector'
-    assert cfg['kv_extra_config'] == {'mooncake_protocol': 'rdma'}
+    assert cfg['kv_extra_config'] == {'mooncake_protocol': 'rdma', 'device_name': 'mlx5_1'}
     for server in cfg['servers']:
         cmd = server['command']
         assert '--moe-backend' not in cmd
@@ -222,21 +226,41 @@ def test_container_transport_and_backend_defaults():
 
 
 @pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
-def test_local_checkout_ignores_external_python_paths(mode, tmp_path):
-    # A caller's Python search path must not replace the local checkout or stdlib.
+def test_installed_package_ignores_external_python_paths(mode, tmp_path):
+    # A caller's Python search path must not shadow the installed package or stdlib.
     (tmp_path / 'json.py').write_text("raise RuntimeError('external module loaded')")
-    result, cfg = preview(mode, VLLM_SOURCE=str(tmp_path), DEPS_DIR=str(tmp_path),
-                          PYTHONPATH=str(tmp_path), PYTHONHOME=str(tmp_path))
+    result, cfg = preview(mode, PYTHONPATH=str(tmp_path), PYTHONHOME=str(tmp_path))
     assert result.returncode == 0, result.stderr
-    assert 'VLLM_SOURCE' not in cfg['environment']
-    assert 'DEPS_DIR' not in cfg['environment']
     for server in cfg['servers']:
         cmd = server['command']
-        assert 'PYTHONPATH=/host/vllm' in cmd
-        assert cmd[cmd.index('-m') - 1] == '-P'
-        assert cmd[cmd.index('-m') + 1] == 'vllm.entrypoints.cli.main'
+        assert not any(arg.startswith('PYTHONPATH=') for arg in cmd)
+        module_flag = cmd.index('-m')
+        assert cmd[module_flag - 2:module_flag + 2] == ['-I', '-u', '-m', 'vllm.entrypoints.cli.main']
     if mode != 'aggre':
         assert cfg['proxy_command'][1] == '-I'
+
+
+def test_check_mooncake_discovers_latest_deployment_in_state_directory(monkeypatch, tmp_path, capsys):
+    repo = tmp_path / 'repo'
+    home = tmp_path / 'user'
+    state = home / '.local/state/performance_eva'
+    older = repo / 'deployments/pd/20261203-080000/deployment.json'
+    latest = state / 'deployments/pd/20261203-090000/deployment.json'
+    for path in (older, latest):
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(mode='pd', status='ready')))
+
+    monkeypatch.syspath_prepend(str(BASE / 'code'))
+    spec = importlib.util.spec_from_file_location('check_mooncake', BASE / 'check_mooncake.py')
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    monkeypatch.setattr(check, 'BASE', repo)
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    monkeypatch.delenv('OUTPUT_ROOT', raising=False)
+    monkeypatch.setattr(sys, 'argv', ['check_mooncake.py', '--mode', 'pd'])
+
+    check.main()
+    assert f'部署记录：{latest}' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
@@ -246,9 +270,9 @@ def test_disable_reset_prefix_cache(mode):
     assert cfg['reset_prefix_cache_enabled'] is False
 
 
-@pytest.mark.parametrize('mode,workers,port', [('aggre', 8, 50051), ('pd', 4, 50052)])
+@pytest.mark.parametrize('mode,workers,port', [('aggre', 8, 50051), ('pd', 4, 50052), ('pd_6p2d', 6, 50052)])
 def test_store_defaults_are_embedded_and_scoped_to_prefill(mode, workers, port, tmp_path):
-    result, cfg = preview(mode, ENABLE_MOONCAKE_STORE='1', OUTPUT_ROOT=str(tmp_path))
+    result, cfg = preview(mode, OUTPUT_ROOT=str(tmp_path))
     assert result.returncode == 0, result.stderr
     store = cfg['mooncake_store']
     assert store['enabled'] and store['worker_count'] == workers
@@ -258,7 +282,7 @@ def test_store_defaults_are_embedded_and_scoped_to_prefill(mode, workers, port, 
     assert store['total_segment_bytes'] == workers * 4 * 1024**3
     assert store['total_local_buffer_bytes'] == workers * 1024**3
     assert store['master_port'] == port and cfg['ports'].count(port) == 1
-    assert store['master_command'][:4] == [sys.executable, '-I', '-m', 'mooncake.cli']
+    assert store['master_command'][0] == 'mooncake_master'
     assert not list(tmp_path.iterdir()), 'A preview must not create a Store or deployment files'
     for server in cfg['servers']:
         uses_store = server['role'] != 'decode'
@@ -304,8 +328,8 @@ def test_store_preserves_model_arguments_decode_and_proxy(mode, connector):
             assert children[0] == before['kv_transfer_config']
             assert children[1] == after['mooncake_store_connector']
             # Preserve transport environment settings, including bootstrap/side channel.
-            old_env = before['command'][1:before['command'].index('-P') - 1]
-            new_env = after['command'][1:after['command'].index('-P') - 1]
+            old_env = before['command'][1:before['command'].index(sys.executable)]
+            new_env = after['command'][1:after['command'].index(sys.executable)]
             assert [arg for arg in new_env if not arg.startswith('MOONCAKE_CONFIG_PATH=')] == old_env
         else:
             assert after['kv_transfer_config']['kv_connector'] == 'MooncakeStoreConnector'
@@ -360,9 +384,7 @@ def test_invalid_store_options_fail_before_launch(options, error):
 
 @pytest.mark.parametrize('mode', ['aggre', 'pd', 'pd_6p2d'])
 def test_store_disabled(mode):
-    # The aggregate entry enables the shared Store by default; PD opts in.
-    options = {'ENABLE_MOONCAKE_STORE': '0'} if mode == 'aggre' else {}
-    result, cfg = preview(mode, **options)
+    result, cfg = preview(mode, ENABLE_MOONCAKE_STORE='0')
     assert result.returncode == 0, result.stderr
     assert cfg['mooncake_store'] == {'enabled': False}
     assert all('mooncake_store_connector' not in server for server in cfg['servers'])
@@ -371,7 +393,6 @@ def test_store_disabled(mode):
 @pytest.mark.parametrize('failure', [None, 'master', 'model'])
 def test_owned_master_lifecycle_without_starting_processes(monkeypatch, tmp_path, failure):
     """The real deploy entry point orders startup and always cleans up its master."""
-    import importlib.util
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -385,7 +406,8 @@ def test_owned_master_lifecycle_without_starting_processes(monkeypatch, tmp_path
     monkeypatch.setenv('PREFLIGHT_ONLY', '0')
     monkeypatch.setattr(deploy, 'configuration', lambda: cfg)
     monkeypatch.setattr(deploy, 'prepare_environment', lambda _: None)
-    monkeypatch.setattr(deploy, 'preflight', lambda _: {'mocked': True})
+    master_binary = '/image/site-packages/mooncake/mooncake_master'
+    monkeypatch.setattr(deploy, 'preflight', lambda _: {'mooncake_store': {'master_binary': master_binary}})
     monkeypatch.setattr(deploy.signal, 'signal', lambda *args: None)
     monkeypatch.setattr(deploy.socket, 'socket', lambda *args, **kw: nullcontext(
         SimpleNamespace(bind=lambda address: None)))
@@ -395,7 +417,7 @@ def test_owned_master_lifecycle_without_starting_processes(monkeypatch, tmp_path
     events, processes, stopped = [], [], []
 
     def launch(command, log):
-        name = 'master' if 'mooncake.cli' in command else 'model'
+        name = 'master' if command[0] == master_binary else 'model'
         events.append(name)
         if name == 'model' and failure == 'model':
             raise RuntimeError('model startup failed')

@@ -61,9 +61,8 @@ def configure(cfg, env):
                   global_segment_size=segment, local_buffer_size=buffer,
                   protocol=protocol, device_name=env.get('MOONCAKE_STORE_DEVICE_NAME', ''),
                   enable_offload=False)
-    # Launch through the selected image interpreter, not a PATH-selected CLI.
-    command = [env['PYTHON_BIN'], '-I', '-m', 'mooncake.cli',
-               f'--rpc_port={port}', '--rpc_address=127.0.0.1',
+    # Preflight resolves this executable in the selected Python environment.
+    command = ['mooncake_master', f'--rpc_port={port}', '--rpc_address=127.0.0.1',
                '--enable_offload=false', '--enable_ha=false',
                '--enable_http_metadata_server=false', '--enable_metric_reporting=false']
     workers = 0

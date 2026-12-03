@@ -24,9 +24,19 @@ def enabled(name):
     return os.environ[name] == '1'
 
 
+def output_roots(base):
+    """Yield the configured output root or the default locations in order."""
+    configured = os.environ.get('OUTPUT_ROOT')
+    if configured:
+        yield Path(configured)
+    else:
+        yield base
+        yield Path.home() / '.local/state/performance_eva'
+
+
 def server_command(cfg, server):
     e = os.environ
-    cmd = [e['PYTHON_BIN'], '-m', 'vllm', 'serve', e['MODEL_PATH'],
+    cmd = [e['PYTHON_BIN'], '-I', '-u', '-m', 'vllm.entrypoints.cli.main', 'serve', e['MODEL_PATH'],
            '--served-model-name', e['SERVED_MODEL_NAME'], '--host', '127.0.0.1',
            '--port', str(server['port']), '--tensor-parallel-size', str(server['tp']),
            '--data-parallel-size', str(server['dp']), '--data-parallel-size-local', str(server['dp']),
@@ -100,12 +110,42 @@ def model_parallelism_check(cfg):
     return result
 
 
+def check_local_weights(model_path):
+    """Check indexed shards without loading model tensors."""
+    model_path = Path(model_path)
+    config = model_path / 'config.json'
+    try:
+        with config.open('rb') as file:
+            file.read(1)
+        index = model_path / 'model.safetensors.index.json'
+        if not index.exists():
+            return dict(path=str(model_path), status='no_safetensors_index')
+        weight_map = json.loads(index.read_text())['weight_map']
+        if not isinstance(weight_map, dict) or not weight_map:
+            raise ValueError(f'Missing weight map entries in {index}')
+        shards = sorted(set(weight_map.values()))
+        for shard in shards:
+            path = model_path / shard
+            with path.open('rb') as file:
+                if not file.read(1):
+                    raise ValueError(f'Empty model weight shard: {path}')
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise RuntimeError(f'Cannot read model files under {model_path}: {exc}') from exc
+    return dict(path=str(model_path), status='readable', shards=len(shards))
+
+
 def preflight(cfg):
     check = model_parallelism_check(cfg)
     if check['errors']:
         raise RuntimeError('\n'.join(check['errors']))
+    weights = dict(model=check_local_weights(cfg['model_path']))
+    spec = cfg['speculative_config']
+    if spec and spec['method'] == 'dflash':
+        draft = Path(spec['model'])
+        if draft.is_absolute() or draft.is_dir():
+            weights['draft'] = check_local_weights(draft)
     import vllm
-    result = dict(vllm_version=vllm.__version__, vllm_module=vllm.__file__)
+    result = dict(vllm_version=vllm.__version__, vllm_module=vllm.__file__, weights=weights)
     if cfg['mode'] == 'pd':
         from vllm.distributed.nixl_utils import NixlWrapper, nixl_agent_config
         if NixlWrapper is None:

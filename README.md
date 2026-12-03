@@ -4,13 +4,12 @@
 
 ## Mooncake Store 共享前缀缓存
 
-聚合入口默认开启共享 Mooncake Store，两个 PD 入口默认关闭。PD 的 P/D KV 传输默认使用 `MooncakeConnector`。
-显式设置 `ENABLE_MOONCAKE_STORE=1` 时，Store 的接入方式如下。
+三个部署入口默认开启共享 Mooncake Store。P/D KV 传输默认使用 `MooncakeConnector`。
 
 | 入口 | Store 接入方式 | master RPC 默认端口 |
 |---|---|---|
 | `deploy_aggre.sh` | `MooncakeStoreConnector / kv_both`，全部聚合 worker 接入 | 50051 |
-| `deploy_pd.sh` | P 使用 `MultiConnector` 组合原传输 connector 和 Store；D 保留原传输配置 | 50052 |
+| `deploy_pd.sh`、`deploy_pd_6p2d.sh` | P 使用 `MultiConnector` 组合传输 connector 和 Store；D 仅使用传输 connector | 50052 |
 
 `KV_CONNECTOR`、`KV_EXTRA_CONFIG` 仍只控制 P/D 传输。代理继续使用所选 NIXL 或 Mooncake P2P 协议，
 不把 `MultiConnector` 作为代理协议。现有 `ENABLE_PREFIX_CACHING` 开关不被覆盖，默认保持开启，
@@ -21,16 +20,16 @@ GPU 本地前缀缓存与 Store 协作；Store 仅补充本地缺少的可复用
 不要求跨部署复用，不启用磁盘 offload，不启动独立 `mooncake_client`。
 P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`save_decode_cache=false`。
 
-以下参数都可在这两个脚本的 Mooncake Store 参数区修改，或通过环境变量覆盖：
+各部署入口的 Mooncake Store 参数均支持通过环境变量覆盖。
 
 | 参数 | 默认值 | 含义 |
 |---|---|---|
-| `ENABLE_MOONCAKE_STORE` | aggre `1`，PD `0` | `0` 恢复原 connector 组合，且不启动 master |
-| `MOONCAKE_STORE_MASTER_PORT` | aggre `50051`；pd `50052` | 仅监听本机回环地址；加入部署端口冲突检查 |
+| `ENABLE_MOONCAKE_STORE` | `1` | 设为 `0` 可关闭 Store 和对应 master |
+| `MOONCAKE_STORE_MASTER_PORT` | aggre `50051`，PD `50052` | RPC 监听本机回环地址并参与部署端口冲突检查 |
 | `MOONCAKE_STORE_SEGMENT_SIZE` | `4GB` | 每个接入 worker 的共享 CPU 缓存容量 |
 | `MOONCAKE_STORE_LOCAL_BUFFER_SIZE` | `1GB` | 每个接入 worker 的额外操作缓冲区 |
 | `MOONCAKE_STORE_PROTOCOL` | `rdma` | 支持显式选择 `tcp`，不自动回退 |
-| `MOONCAKE_STORE_DEVICE_NAME` | aggre `mlx5_1`，PD 为空 | Store 使用的 RDMA 网卡，空值交给 Mooncake 选择 |
+| `MOONCAKE_STORE_DEVICE_NAME` | `mlx5_1` | Store 使用的 RDMA 网卡。PD 入口支持传空值交给 Mooncake 选择 |
 | `MOONCAKE_STORE_CACHE_PREFIX` | `performance-eva` | 缓存命名空间前缀，编排层附加兼容性指纹 |
 | `MOONCAKE_STORE_LOOKUP_ASYNC` | `0` | 是否异步查询 Store；KV 加载固定使用 `load_async=true` |
 | `MOONCAKE_STORE_STARTUP_TIMEOUT` | `60` | 等待 master RPC 监听就绪的秒数 |
@@ -38,6 +37,7 @@ P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`sav
 容量可写字节数或 `GB`/`GiB`、`MB`/`MiB`、`KB`/`KiB`，按 1024 换算，必须大于零。
 当前 aggre DP8 × TP1 共 8 个接入 worker，默认缓存池合计 32 GiB，另有 8 GiB 操作缓冲区；
 当前 pd 的 P DP2 × TP2 共 4 个接入 worker，默认缓存池合计 16 GiB，另有 4 GiB 缓冲区。
+`pd_6p2d` 的 P DP3 × TP2 共 6 个接入 worker，默认缓存池合计 24 GiB，另有 6 GiB 缓冲区。
 实际内存还包括元数据和进程开销；缓存池配置容量不等于可容纳的有效 KV 字节数。
 这些 CPU 容量独立于现有 `GPU_MEMORY_UTILIZATION`。
 
@@ -45,7 +45,7 @@ P/D 仅保存 P 端计算的输入 KV，不保存 D 新生成内容的 KV；`sav
 再启动 vLLM；vLLM 初始化 worker 缓存池并就绪后，P/D 才启动代理。
 脚本持续监视 master，master 异常退出会使本次部署失败并清理自己启动的服务。
 退出时先停止模型/代理，再停止自己启动的 master；不会连接复用或终止已有 master，端口占用时直接报错。
-master 的额外 HTTP metadata/metrics 服务关闭，避免占用额外固定端口；数据传输使用 `P2PHANDSHAKE`。
+脚本关闭 master 的 HTTP metadata 服务和周期性指标上报。容器中的 Mooncake `0.3.13.post1` 仍会在 `9003` 启动 HTTP 状态端点。数据传输使用 `P2PHANDSHAKE`。
 停止本次部署会释放缓存池，下次启动从空缓存开始。
 
 部署目录新增 `mooncake/config.json`、`mooncake/command.txt`、`mooncake/master.log`。
@@ -54,7 +54,7 @@ master 的额外 HTTP metadata/metrics 服务关闭，避免占用额外固定�
 `servers[].kv_transfer_config` 保存每端最终 connector 配置。
 
 `DRY_RUN=1` 只构造计划，不导入 vLLM/Mooncake、不写部署文件、不启动 master 或模型；
-`PREFLIGHT_ONLY=1` 仍包含原有 GPU/端口检查，并新增 Store 导入/API 检查，但不启动服务。
+`PREFLIGHT_ONLY=1` 检查本地 Safetensors 索引列出的分片是否可读，并检查容器依赖、GPU 占用和端口。该模式不会加载权重、启动 GPU worker 或启动 Store master。
 镜像 API 缺失时直接报错，不修改模型配置规避兼容性问题。
 RDMA 注册、MiMo 混合注意力与 DFlash 组合的正确性和性能需要目标运行环境验证。
 
@@ -86,7 +86,7 @@ RDMA 注册、MiMo 混合注意力与 DFlash 组合的正确性和性能需要�
 
 ## 本容器快速开始
 
-部署预检和 vLLM 服务使用 `/host/vllm` 源码，服务命令通过 `PYTHONPATH=/host/vllm` 加载该目录。负载使用独立 `.venv`。
+部署预检和 vLLM 服务使用 `PYTHON_BIN` 对应 Python 环境中已安装的 vLLM 包。三个部署入口以 Python 隔离模式启动，清除外部的 `PYTHONPATH` 和 `PYTHONHOME`。负载使用独立 `.venv`。
 原验证镜像版本为 vLLM 0.31.0、mooncake-transfer-engine-cuda13 0.3.13.post1；目标机器以 `deployment.json` 的 `preflight` 记录为准。
 `MOE_BACKEND` 默认留空，由 vLLM 自动选择；可通过环境变量显式指定后端。
 PD 入口当前默认使用 Mooncake P2P；其协议默认 `rdma`，显式 `KV_EXTRA_CONFIG` 可覆盖协议。
@@ -192,12 +192,13 @@ bash deploy_pd_6p2d.sh
 | deploy_pd.sh | P DP2 × TP2；D DP2 × TP2 | 开 | 开 | 19100 | 19110 / 19120 | 31150 / 31250 | 31101 / 31201 | 6100 / 6200 |
 | deploy_pd_6p2d.sh | P DP3 × TP2；D DP1 × TP2 | 开 | 开 | 19200 | 19210 / 19220 | 31350 / 31450 | 31301 / 31401 | 6300 / 6400 |
 
-NIXL 每端占用 `[起点, 起点 + DP - 1]`。对外监听 `0.0.0.0`，P/D 后端仅监听 `127.0.0.1`。负载客户端使用系统临时源端口，无需启动监听服务。跨机使用服务器实际 IP，不能使用 `0.0.0.0` 作为目标地址。
+NIXL 每端占用 `[起点, 起点 + DP - 1]`。三个入口的对外监听默认是 `0.0.0.0`，P/D 后端均监听 `127.0.0.1`。跨机访问时使用服务器实际 IP 作为客户端目标地址。
 
 三个部署脚本均完整、独立列出 GPU、TP、DP、EP、EPLB、投机等参数，支持环境变量覆盖。6P2D 不调用 `deploy_pd.sh`。
-当前模型路径以脚本中保留的 `/host/models/MiMo-V2.6-Flash-MOPD` 为准。
-当前 `MAX_NUM_BATCHED_TOKENS / MAX_NUM_SEQS` 分别为 aggre `8192 / 128`、pd `65536 / 512`、pd_6p2d `16384 / 256`。
-这些值未因 Store 接入而修改；EP/EPLB 和 prefix caching 均保持默认开启，Nsight 关闭。
+三个入口的 `MODEL_PATH` 默认使用已挂载的 `/mnt/qjh000/models/MiMo-V2.6-Flash-MOPD`，`DRAFT_MODEL_PATH` 默认使用 `$MODEL_PATH/dflash`。
+部署日志默认写到仓库下的 `deployments/`。如果仓库目录对运行用户不可写，则写到 `~/.local/state/performance_eva/deployments/`。`check_mooncake.py` 默认从这两处查找最新部署。设置 `OUTPUT_ROOT` 可为部署和检查指定根目录。
+当前 `MAX_NUM_BATCHED_TOKENS / MAX_NUM_SEQS` 分别为 aggre `8192 / 128`、pd `8192 / 512`、pd_6p2d `1024 / 32`。
+三个入口默认开启 EP、EPLB、DFlash 和前缀缓存。
 这里 batch 表示每个引擎调度步的 token 预算，max_num_seqs 表示引擎允许的最大序列数，并非发射器的请求数或并发参数。
 
 ```bash
@@ -419,7 +420,7 @@ P/D 仍从部署文件中的后端地址直接采集；旧代理无法补采逐�
 | `SPECULATIVE_CONFIG` | 空 | JSON 额外配置，覆盖同名基础参数；method 必须与 METHOD 一致 |
 
 `none` 不向 vLLM 传 `--speculative-config`；此时不能设置非空 `SPECULATIVE_CONFIG`。
-上表描述解析器的通用接口；部署脚本的实际默认值为：aggre 启用 DFlash/synthetic，两个 PD 入口关闭投机。三个入口均提供默认草稿模型路径 `/models/MiMo-V2.6-Flash-MOPD/dflash`。
+三个部署入口默认启用 DFlash 和 synthetic 接受率模拟，草稿模型路径默认是 `$MODEL_PATH/dflash`。
 
 ```bash
 # MTP：使用目标模型的 MTP 权重
